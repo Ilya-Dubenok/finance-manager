@@ -1,0 +1,14 @@
+# Keep the build context small and the build cache stable.
+.git
+.github
+.gradle
+.idea
+.kotlin
+build
+data
+logs
+docs
+examples
+*.md
+Dockerfile
+.dockerignore
