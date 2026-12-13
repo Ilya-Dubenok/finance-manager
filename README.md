@@ -48,7 +48,7 @@ API по логину и паролю (HTTP Basic), у каждого свой �
 
 ```bash
 .\gradlew.bat bootJar
-java -jar build\libs\finance-manager-1.0-SNAPSHOT.jar
+java -jar build\libs\finance-manager-0.0.1.jar
 ```
 
 Запуск через Gradle без отдельной сборки:
@@ -310,8 +310,10 @@ MapStruct, Lombok, Logback, JUnit 6 и AssertJ, Gradle, Checkstyle, JaCoCo.
 
 - **Checkstyle** (стиль Google, длина строки 100, `maxWarnings = 0`): любое замечание ломает
   сборку. Конфигурация в `config/checkstyle`.
-- **GitHub Actions** (`.github/workflows/build.yml`): на каждый push и pull request запускается
-  `./gradlew build`, отчёты прикладываются как артефакты.
+- **GitHub Actions** (`.github/workflows/ci-cd.yml`): на каждый push и pull request запускается
+  `./gradlew build` (зависимости Gradle кэшируются), отчёты прикладываются как артефакты, а
+  исполняемый jar публикуется артефактом `finance-manager-<версия>`; версия задаётся в
+  `build.gradle.kts` (сейчас 0.0.1, semver).
 
 ## Ограничения
 
