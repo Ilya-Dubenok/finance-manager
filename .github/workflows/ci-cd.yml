@@ -45,7 +45,9 @@ jobs:
 
       - name: Read the project version
         id: project
-        run: echo "version=$(./gradlew -q properties --property version | sed -n 's/^version: //p')" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(./gradlew -q properties --property version | sed -n 's/^version: //p')
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Upload the application jar
         uses: actions/upload-artifact@v4
