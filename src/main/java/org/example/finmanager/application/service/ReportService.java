@@ -1,26 +1,19 @@
 package org.example.finmanager.application.service;
 
-import java.nio.file.Path;
 import java.util.List;
-import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.example.finmanager.application.dto.command.ExportCommand;
-import org.example.finmanager.application.dto.command.ImportCommand;
-import org.example.finmanager.application.dto.model.OperationDto;
 import org.example.finmanager.application.dto.model.WalletDto;
 import org.example.finmanager.application.dto.result.AlertDto;
 import org.example.finmanager.application.dto.result.ImportResultDto;
 import org.example.finmanager.application.exception.ApplicationException;
 import org.example.finmanager.application.exception.ErrorCode;
-import org.example.finmanager.application.exception.StorageFileExistsException;
 import org.example.finmanager.application.exception.StorageFormatException;
-import org.example.finmanager.application.exception.StorageIoException;
 import org.example.finmanager.application.port.inbound.AlertPort;
 import org.example.finmanager.application.port.inbound.ReportPort;
 import org.example.finmanager.application.port.inbound.WalletPort;
 import org.example.finmanager.application.port.outbound.OperationsCsvOutboundPort;
-import org.example.finmanager.application.port.outbound.SnapshotFileOutboundPort;
+import org.example.finmanager.application.port.outbound.SnapshotCodecOutboundPort;
 import org.springframework.stereotype.Service;
 
 /** Экспорт снимка и операций, импорт снимка. */
@@ -34,45 +27,38 @@ public class ReportService implements ReportPort {
 
   private final WalletPort wallets;
   private final AlertPort alerts;
-  private final SnapshotFileOutboundPort snapshots;
+  private final SnapshotCodecOutboundPort snapshots;
   private final OperationsCsvOutboundPort csv;
 
   @Override
-  public Path exportSnapshot(ExportCommand command) {
-    WalletDto wallet = wallets.get(command.login());
-    Supplier<Path> write =
-        () -> snapshots.write(wallet, command.target(), command.overwrite());
-    Path written = writing(write);
-    log.info("Exported the snapshot of '{}' to {}", command.login(), written);
-    return written;
+  public byte[] exportSnapshot(String login) {
+    byte[] content = snapshots.encode(wallets.get(login));
+    log.info("Exported the snapshot of '{}'", login);
+    return content;
   }
 
   @Override
-  public Path exportOperationsCsv(ExportCommand command) {
-    WalletDto wallet = wallets.get(command.login());
-    List<OperationDto> operations = wallet.operations();
-    Supplier<Path> write =
-        () -> csv.write(command.login(), operations, command.target(), command.overwrite());
-    Path written = writing(write);
-    log.info("Exported the operations of '{}' to {}", command.login(), written);
-    return written;
+  public byte[] exportOperationsCsv(String login) {
+    byte[] content = csv.render(wallets.get(login).operations());
+    log.info("Exported the operations of '{}'", login);
+    return content;
   }
 
   @Override
-  public ImportResultDto importSnapshot(ImportCommand command) {
-    WalletDto snapshot = read(command.source());
+  public ImportResultDto importSnapshot(String login, byte[] content) {
+    WalletDto snapshot = decode(content);
     WalletDto candidate =
-        WalletRules.withSystemCategories(snapshot.toBuilder().owner(command.login()).build());
+        WalletRules.withSystemCategories(snapshot.toBuilder().owner(login).build());
     List<String> problems = WalletValidator.validate(candidate);
     if (!problems.isEmpty()) {
       throw invalid(problems);
     }
 
     wallets.save(candidate);
-    log.info("Imported the snapshot {} into the wallet of '{}'", command.source(), command.login());
+    log.info("Imported a snapshot into the wallet of '{}'", login);
     List<AlertDto> importAlerts = alerts.checkAll(candidate);
     String originalOwner = snapshot.owner();
-    boolean mismatch = originalOwner != null && !originalOwner.equals(command.login());
+    boolean mismatch = originalOwner != null && !originalOwner.equals(login);
     return new ImportResultDto(
         snapshot.categories().size(),
         snapshot.budgets().size(),
@@ -82,21 +68,9 @@ public class ReportService implements ReportPort {
         importAlerts);
   }
 
-  private Path writing(Supplier<Path> write) {
+  private WalletDto decode(byte[] content) {
     try {
-      return write.get();
-    } catch (StorageFileExistsException e) {
-      throw new ApplicationException(ErrorCode.FILE_ALREADY_EXISTS, e.getFile());
-    } catch (StorageIoException e) {
-      throw new ApplicationException(ErrorCode.EXPORT_FAILED, e.getFile(), e.getMessage());
-    }
-  }
-
-  private WalletDto read(Path source) {
-    try {
-      return snapshots.read(source);
-    } catch (StorageIoException e) {
-      throw new ApplicationException(ErrorCode.IMPORT_READ_FAILED, e.getFile(), e.getMessage());
+      return snapshots.decode(content);
     } catch (StorageFormatException e) {
       throw invalid(List.of(e.getMessage()));
     }

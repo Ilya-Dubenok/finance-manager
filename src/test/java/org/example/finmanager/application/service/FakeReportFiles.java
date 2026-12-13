@@ -1,66 +1,60 @@
 package org.example.finmanager.application.service;
 
-import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.example.finmanager.application.dto.model.OperationDto;
 import org.example.finmanager.application.dto.model.WalletDto;
-import org.example.finmanager.application.exception.StorageFileExistsException;
 import org.example.finmanager.application.port.outbound.OperationsCsvOutboundPort;
-import org.example.finmanager.application.port.outbound.SnapshotFileOutboundPort;
+import org.example.finmanager.application.port.outbound.SnapshotCodecOutboundPort;
 
 /**
- * Тестовые файлы экспорта и импорта: «файлы» в памяти. Снимок читается и пишется как есть, CSV
- * запоминает переданные операции. Ошибку любого вызова задаёт тест.
+ * Тестовое кодирование снимков и CSV: «содержимое» — ключ, по которому в памяти лежит кошелёк.
+ * CSV запоминает переданные операции. Ошибку любого вызова задаёт тест.
  */
-public class FakeReportFiles implements SnapshotFileOutboundPort, OperationsCsvOutboundPort {
+public class FakeReportFiles implements SnapshotCodecOutboundPort, OperationsCsvOutboundPort {
 
-  private final Map<Path, WalletDto> snapshots = new HashMap<>();
-  private final List<Path> csvFiles = new ArrayList<>();
+  private static final String CSV_CONTENT = "csv";
+
+  private final Map<String, WalletDto> snapshots = new HashMap<>();
   private final List<OperationDto> csvOperations = new ArrayList<>();
   private RuntimeException failure;
 
   @Override
-  public WalletDto read(Path source) {
+  public byte[] encode(WalletDto wallet) {
     failIfAsked();
-    return snapshots.get(source);
+    return putSnapshot(wallet);
   }
 
   @Override
-  public Path write(WalletDto wallet, Path target, boolean overwrite) {
+  public WalletDto decode(byte[] content) {
     failIfAsked();
-    if (!overwrite && snapshots.containsKey(target)) {
-      throw new StorageFileExistsException(target);
-    }
-    snapshots.put(target, wallet);
-    return target;
+    return snapshots.get(new String(content, StandardCharsets.UTF_8));
   }
 
   @Override
-  public Path write(String login, List<OperationDto> operations, Path target, boolean overwrite) {
+  public byte[] render(List<OperationDto> operations) {
     failIfAsked();
-    if (!overwrite && csvFiles.contains(target)) {
-      throw new StorageFileExistsException(target);
-    }
-    csvFiles.add(target);
     csvOperations.clear();
     csvOperations.addAll(operations);
-    return target;
+    return CSV_CONTENT.getBytes(StandardCharsets.UTF_8);
   }
 
-  /** Кладёт «файл» снимка. */
-  public void putSnapshot(Path file, WalletDto wallet) {
-    snapshots.put(file, wallet);
+  /** Кладёт снимок и возвращает его «содержимое». */
+  public byte[] putSnapshot(WalletDto wallet) {
+    String key = "snapshot-" + snapshots.size();
+    snapshots.put(key, wallet);
+    return key.getBytes(StandardCharsets.UTF_8);
   }
 
-  /** Возвращает «файл» снимка или {@code null}, если такого нет. */
-  public WalletDto snapshot(Path file) {
-    return snapshots.get(file);
+  /** Возвращает кошелёк, закодированный в «содержимое». */
+  public WalletDto snapshot(byte[] content) {
+    return snapshots.get(new String(content, StandardCharsets.UTF_8));
   }
 
-  /** Возвращает операции, записанные в CSV последним вызовом. */
+  /** Возвращает операции, переданные в CSV последним вызовом. */
   public List<OperationDto> csvOperations() {
     return List.copyOf(csvOperations);
   }

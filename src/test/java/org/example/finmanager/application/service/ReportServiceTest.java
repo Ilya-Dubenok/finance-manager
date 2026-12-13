@@ -8,8 +8,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
 import org.example.finmanager.RefusalAssert;
-import org.example.finmanager.application.dto.command.ExportCommand;
-import org.example.finmanager.application.dto.command.ImportCommand;
 import org.example.finmanager.application.dto.model.CategoryDto;
 import org.example.finmanager.application.dto.model.OperationDto;
 import org.example.finmanager.application.dto.model.OperationType;
@@ -19,15 +17,13 @@ import org.example.finmanager.application.dto.result.ImportResultDto;
 import org.example.finmanager.application.exception.ApplicationException;
 import org.example.finmanager.application.exception.ErrorCode;
 import org.example.finmanager.application.exception.StorageFormatException;
-import org.example.finmanager.application.exception.StorageIoException;
 import org.junit.jupiter.api.Test;
 
 public class ReportServiceTest {
 
   private static final String ALICE = "alice";
   private static final String BOB = "bob";
-  private static final Path FILE = Path.of("out", "snapshot.json");
-  private static final Path CSV_FILE = Path.of("out", "operations.csv");
+  private static final Path SOURCE = Path.of("snapshot");
 
   private final FakeWalletPort wallets = new FakeWalletPort();
   private final FakeReportFiles files = new FakeReportFiles();
@@ -35,78 +31,45 @@ public class ReportServiceTest {
       new ReportService(wallets, new AlertService(), files, files);
 
   @Test
-  public void exportWritesTheCurrentWalletToTheRequestedFile() {
+  public void exportEncodesTheCurrentWallet() {
     WalletDto wallet = FrExample.wallet();
     wallets.save(wallet);
 
-    Path written = service.exportSnapshot(new ExportCommand(ALICE, FILE, false));
+    byte[] content = service.exportSnapshot(ALICE);
 
-    assertThat(written).isEqualTo(FILE);
-    assertThat(files.snapshot(FILE)).isEqualTo(wallet);
+    assertThat(files.snapshot(content)).isEqualTo(wallet);
   }
 
   @Test
-  public void exportRefusesToReplaceAnExistingFileUnlessAllowed() {
-    wallets.save(FrExample.wallet());
-    files.putSnapshot(FILE, WalletRules.newWallet(ALICE));
+  public void exportOfNewUserEncodesEmptyWallet() {
+    byte[] content = service.exportSnapshot(ALICE);
 
-    RefusalAssert.assertRefusalWithArgs(
-        () -> service.exportSnapshot(new ExportCommand(ALICE, FILE, false)),
-        ErrorCode.FILE_ALREADY_EXISTS,
-        FILE);
-    assertThat(files.snapshot(FILE).operations()).isEmpty();
-
-    service.exportSnapshot(new ExportCommand(ALICE, FILE, true));
-
-    assertThat(files.snapshot(FILE).operations()).hasSize(8);
-  }
-
-  @Test
-  public void exportReportsWriteFailureWithTheFileAndTheReason() {
-    files.failWith(new StorageIoException(FILE, "disk is full"));
-
-    RefusalAssert.assertRefusalWithArgs(
-        () -> service.exportSnapshot(new ExportCommand(ALICE, FILE, false)),
-        ErrorCode.EXPORT_FAILED,
-        FILE,
-        "disk is full");
+    assertThat(files.snapshot(content).operations()).isEmpty();
   }
 
   @Test
   public void csvExportPassesAllOperationsOfTheWallet() {
     wallets.save(FrExample.wallet());
 
-    Path written = service.exportOperationsCsv(new ExportCommand(ALICE, CSV_FILE, false));
+    byte[] content = service.exportOperationsCsv(ALICE);
 
-    assertThat(written).isEqualTo(CSV_FILE);
+    assertThat(content).isNotEmpty();
     assertThat(files.csvOperations()).isEqualTo(FrExample.wallet().operations());
   }
 
   @Test
   public void csvExportOfAnEmptyWalletIsAllowed() {
-    Path written = service.exportOperationsCsv(new ExportCommand(ALICE, CSV_FILE, false));
+    byte[] content = service.exportOperationsCsv(ALICE);
 
-    assertThat(written).isEqualTo(CSV_FILE);
+    assertThat(content).isNotEmpty();
     assertThat(files.csvOperations()).isEmpty();
   }
 
   @Test
-  public void csvExportRefusesToReplaceAnExistingFileUnlessAllowed() {
-    service.exportOperationsCsv(new ExportCommand(ALICE, CSV_FILE, false));
-
-    RefusalAssert.assertRefusalWithArgs(
-        () -> service.exportOperationsCsv(new ExportCommand(ALICE, CSV_FILE, false)),
-        ErrorCode.FILE_ALREADY_EXISTS,
-        CSV_FILE);
-    assertThat(service.exportOperationsCsv(new ExportCommand(ALICE, CSV_FILE, true)))
-        .isEqualTo(CSV_FILE);
-  }
-
-  @Test
   public void importReplacesTheWalletAndReportsWhatWasLoaded() {
-    files.putSnapshot(FILE, FrExample.wallet());
+    byte[] content = files.putSnapshot(FrExample.wallet());
 
-    ImportResultDto result = service.importSnapshot(new ImportCommand(ALICE, FILE));
+    ImportResultDto result = service.importSnapshot(ALICE, content);
 
     assertThat(result.categoryCount()).isEqualTo(FrExample.wallet().categories().size());
     assertThat(result.budgetCount()).isEqualTo(3);
@@ -117,9 +80,9 @@ public class ReportServiceTest {
 
   @Test
   public void importTakesTheOwnerFromTheLoggedInUserAndNotesTheMismatch() {
-    files.putSnapshot(FILE, FrExample.wallet().toBuilder().owner(BOB).build());
+    byte[] content = files.putSnapshot(FrExample.wallet().toBuilder().owner(BOB).build());
 
-    ImportResultDto result = service.importSnapshot(new ImportCommand(ALICE, FILE));
+    ImportResultDto result = service.importSnapshot(ALICE, content);
 
     assertThat(result.ownerMismatch()).isTrue();
     assertThat(result.originalOwner()).isEqualTo(BOB);
@@ -128,9 +91,9 @@ public class ReportServiceTest {
 
   @Test
   public void snapshotWithoutOwnerHasNoMismatch() {
-    files.putSnapshot(FILE, FrExample.wallet().toBuilder().owner(null).build());
+    byte[] content = files.putSnapshot(FrExample.wallet().toBuilder().owner(null).build());
 
-    ImportResultDto result = service.importSnapshot(new ImportCommand(ALICE, FILE));
+    ImportResultDto result = service.importSnapshot(ALICE, content);
 
     assertThat(result.ownerMismatch()).isFalse();
     assertThat(result.originalOwner()).isNull();
@@ -144,9 +107,9 @@ public class ReportServiceTest {
             List.of(new CategoryDto("Food", OperationType.EXPENSE)),
             List.of(),
             List.of());
-    files.putSnapshot(FILE, bare);
+    byte[] content = files.putSnapshot(bare);
 
-    service.importSnapshot(new ImportCommand(ALICE, FILE));
+    service.importSnapshot(ALICE, content);
 
     assertThat(wallets.get(ALICE).categories())
         .extracting(CategoryDto::name)
@@ -155,9 +118,9 @@ public class ReportServiceTest {
 
   @Test
   public void importReturnsAlertsOfTheImportedWallet() {
-    files.putSnapshot(FILE, overspentWallet());
+    byte[] content = files.putSnapshot(overspentWallet());
 
-    ImportResultDto result = service.importSnapshot(new ImportCommand(ALICE, FILE));
+    ImportResultDto result = service.importSnapshot(ALICE, content);
 
     assertThat(result.alerts()).hasAtLeastOneElementOfType(BudgetExceededAlert.class);
   }
@@ -167,10 +130,10 @@ public class ReportServiceTest {
     WalletDto before = FrExample.wallet();
     wallets.save(before);
     OperationDto unknownCategory = FrExample.operation(OperationType.EXPENSE, "Nowhere", "5");
-    files.putSnapshot(
-        FILE, before.toBuilder().operations(List.of(unknownCategory)).build());
+    WalletDto broken = before.toBuilder().operations(List.of(unknownCategory)).build();
+    byte[] content = files.putSnapshot(broken);
 
-    assertThatThrownBy(() -> service.importSnapshot(new ImportCommand(ALICE, FILE)))
+    assertThatThrownBy(() -> service.importSnapshot(ALICE, content))
         .isInstanceOfSatisfying(
             ApplicationException.class,
             e -> {
@@ -187,29 +150,19 @@ public class ReportServiceTest {
         IntStream.range(0, 15)
             .mapToObj(index -> FrExample.operation(OperationType.EXPENSE, "Nowhere", "5"))
             .toList();
-    files.putSnapshot(FILE, FrExample.wallet().toBuilder().operations(broken).build());
+    byte[] content = files.putSnapshot(FrExample.wallet().toBuilder().operations(broken).build());
 
-    assertThatThrownBy(() -> service.importSnapshot(new ImportCommand(ALICE, FILE)))
+    assertThatThrownBy(() -> service.importSnapshot(ALICE, content))
         .isInstanceOfSatisfying(
             ApplicationException.class, e -> assertThat(e.getArgs().get(0)).isEqualTo(10));
   }
 
   @Test
-  public void unreadableFileIsReportedWithTheFileAndTheReason() {
-    files.failWith(new StorageIoException(FILE, "no such file"));
-
-    RefusalAssert.assertRefusalWithArgs(
-        () -> service.importSnapshot(new ImportCommand(ALICE, FILE)),
-        ErrorCode.IMPORT_READ_FAILED,
-        FILE,
-        "no such file");
-  }
-
-  @Test
   public void malformedFileIsReportedAsAnInvalidSnapshot() {
-    files.failWith(new StorageFormatException(FILE, "not json"));
+    byte[] content = files.putSnapshot(FrExample.wallet());
+    files.failWith(new StorageFormatException(SOURCE, "not json"));
 
-    assertThatThrownBy(() -> service.importSnapshot(new ImportCommand(ALICE, FILE)))
+    assertThatThrownBy(() -> service.importSnapshot(ALICE, content))
         .isInstanceOfSatisfying(
             ApplicationException.class,
             e -> {

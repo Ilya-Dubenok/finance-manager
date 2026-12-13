@@ -1,12 +1,9 @@
 package org.example.finmanager.adapter.outbound.report;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import lombok.RequiredArgsConstructor;
-import org.example.finmanager.adapter.outbound.persistence.ExportFiles;
 import org.example.finmanager.application.dto.model.OperationDto;
 import org.example.finmanager.application.port.outbound.OperationsCsvOutboundPort;
 import org.springframework.stereotype.Component;
@@ -17,10 +14,8 @@ import org.springframework.stereotype.Component;
  * внутренние кавычки удваиваются.
  */
 @Component
-@RequiredArgsConstructor
 public class CsvOperationsWriter implements OperationsCsvOutboundPort {
 
-  private static final String FILE_EXTENSION = ".csv";
   private static final String BOM = String.valueOf((char) 0xFEFF);
   private static final String SEPARATOR = ";";
   private static final String LINE_BREAK = "\r\n";
@@ -31,14 +26,9 @@ public class CsvOperationsWriter implements OperationsCsvOutboundPort {
   private static final String NEW_LINE = String.valueOf((char) 10);
   private static final String CARRIAGE_RETURN = String.valueOf((char) 13);
 
-  private final ExportFiles exportFiles;
-
   @Override
-  public Path write(String login, List<OperationDto> operations, Path target, boolean overwrite) {
-    Path file = exportFiles.targetFor(login, FILE_EXTENSION, target);
-    byte[] content = text(operations).getBytes(StandardCharsets.UTF_8);
-    exportFiles.write(file, content, overwrite);
-    return file;
+  public byte[] render(List<OperationDto> operations) {
+    return text(operations).getBytes(StandardCharsets.UTF_8);
   }
 
   private String text(List<OperationDto> operations) {

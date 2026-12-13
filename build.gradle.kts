@@ -1,8 +1,8 @@
 plugins {
     java
-    application
     checkstyle
     jacoco
+    alias(libs.plugins.spring.boot)
 }
 
 group = "org.example"
@@ -19,10 +19,11 @@ repositories {
 }
 
 dependencies {
-    implementation(libs.spring.context)
+    implementation(platform(libs.spring.boot.dependencies))
+    implementation(libs.spring.boot.starter.webmvc)
+    implementation(libs.spring.boot.starter.validation)
     implementation(libs.jackson.databind)
     implementation(libs.jakarta.annotation)
-    implementation(libs.logback.classic)
     implementation(libs.mapstruct)
 
     compileOnly(libs.lombok)
@@ -36,14 +37,10 @@ dependencies {
     testAnnotationProcessor(libs.mapstruct.processor)
 
     testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.spring.boot.starter.webmvc.test)
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.assertj.core)
     testRuntimeOnly(libs.junit.platform.launcher)
-}
-
-application {
-    mainClass = "org.example.finmanager.FinanceManagerApplication"
-    applicationName = "finance-manager"
 }
 
 checkstyle {
@@ -70,10 +67,6 @@ jacoco {
 tasks.test {
     useJUnitPlatform()
     finalizedBy(tasks.jacocoTestReport)
-    // Сквозные тесты запускают приложение отдельным процессом с этим classpath.
-    doFirst {
-        systemProperty("finmanager.e2e.classpath", sourceSets.main.get().runtimeClasspath.asPath)
-    }
 }
 
 // Критерий DoD: покрытие не ниже 50%; планка выше, чтобы падение покрытия замечалось сразу.
@@ -100,8 +93,4 @@ tasks.jacocoTestReport {
         xml.required = true
         html.required = true
     }
-}
-
-tasks.run {
-    standardInput = System.`in`
 }

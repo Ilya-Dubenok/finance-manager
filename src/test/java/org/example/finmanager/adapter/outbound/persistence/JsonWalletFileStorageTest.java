@@ -37,7 +37,7 @@ public class JsonWalletFileStorageTest {
 
   @TempDir private Path dataDir;
 
-  private final ObjectMapper objectMapper = new AppConfig().objectMapper();
+  private final ObjectMapper objectMapper = new AppConfig().walletFileObjectMapper();
   private final WalletFileMapper fileMapper = new WalletFileMapperImpl();
 
   private JsonWalletFileStorage storage;

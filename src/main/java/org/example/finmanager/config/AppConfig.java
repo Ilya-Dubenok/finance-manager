@@ -4,20 +4,21 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
 
-/** Конфигурация контекста Spring: сканирование компонентов и общие бины. */
+/** Общие бины приложения. */
 @Configuration
-@ComponentScan(AppConfig.BASE_PACKAGE)
 public class AppConfig {
 
-  /** Корневой пакет, который сканирует Spring. */
-  public static final String BASE_PACKAGE = "org.example.finmanager";
+  /** Имя бина Jackson 2, который читает и пишет только файлы кошельков. */
+  public static final String WALLET_FILE_OBJECT_MAPPER = "walletFileObjectMapper";
 
-  /** Jackson для файлов кошельков: неизвестные поля игнорируются, чтобы новые файлы читались. */
-  @Bean
-  public ObjectMapper objectMapper() {
+  /**
+   * Jackson 2 для файлов кошельков: неизвестные поля игнорируются, чтобы новые файлы читались.
+   * HTTP использует Jackson 3 из Spring Boot, этот бин ему не нужен.
+   */
+  @Bean(WALLET_FILE_OBJECT_MAPPER)
+  public ObjectMapper walletFileObjectMapper() {
     return new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
   }
 
