@@ -9,7 +9,8 @@ WORKDIR /workspace
 
 # The wrapper and the build scripts change rarely, so they go into their own layers:
 # the Gradle distribution is downloaded once and reused until these files change.
-COPY gradlew settings.gradle.kts build.gradle.kts ./
+COPY --chmod=755 gradlew ./
+COPY settings.gradle.kts build.gradle.kts ./
 COPY gradle gradle
 RUN ./gradlew --no-daemon --version
 
