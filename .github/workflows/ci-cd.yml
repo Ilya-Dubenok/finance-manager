@@ -112,6 +112,8 @@ jobs:
       - name: Build, tag and push the image
         id: push
         uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
         with:
           context: .
           push: true
