@@ -131,16 +131,16 @@ jobs:
 
     steps:
       - name: Check out the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
 
       - name: Set up Gradle (with dependency caching)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
         with:
           cache-read-only: false
 
@@ -158,7 +158,7 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Upload the application jar
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: finance-manager-${{ steps.project.outputs.version }}
           path: |
@@ -168,7 +168,7 @@ jobs:
 
       - name: Upload reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: reports-${{ matrix.os }}
           path: |
@@ -191,14 +191,14 @@ jobs:
 
     steps:
       - name: Check out the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Generate image tags and labels
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
@@ -207,7 +207,7 @@ jobs:
             type=sha,prefix=sha-
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -217,7 +217,9 @@ jobs:
       # The layer cache is kept in the GitHub Actions cache between runs.
       - name: Build, tag and push the image
         id: push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
         with:
           context: .
           push: true
@@ -266,11 +268,11 @@ jobs:
 
 | Шаг                                 | Action или команда              | Назначение                                                                                                                   |
 |-------------------------------------|---------------------------------|------------------------------------------------------------------------------------------------------------------------------|
-| Check out the code                  | `actions/checkout@v4`           | Получает исходный код                                                                                                        |
-| Set up Docker Buildx                | `docker/setup-buildx-action@v3` | Включает BuildKit: кэш слоёв и `--mount=type=cache` в Dockerfile                                                             |
-| Generate image tags and labels      | `docker/metadata-action@v5`     | Формирует теги (`<версия>`, `latest`, `sha-<хеш>`) и OCI-метки                                                               |
-| Log in to GitHub Container Registry | `docker/login-action@v3`        | Вход в `ghcr.io` токеном `GITHUB_TOKEN`                                                                                      |
-| Build, tag and push the image       | `docker/build-push-action@v6`   | Собирает образ из Dockerfile, присваивает теги и публикует его в GHCR одним шагом; кэш слоёв хранится в GitHub Actions cache |
+| Check out the code                  | `actions/checkout@v5`           | Получает исходный код                                                                                                        |
+| Set up Docker Buildx                | `docker/setup-buildx-action@v4` | Включает BuildKit: кэш слоёв и `--mount=type=cache` в Dockerfile                                                             |
+| Generate image tags and labels      | `docker/metadata-action@v6`     | Формирует теги (`<версия>`, `latest`, `sha-<хеш>`) и OCI-метки                                                               |
+| Log in to GitHub Container Registry | `docker/login-action@v4`        | Вход в `ghcr.io` токеном `GITHUB_TOKEN`                                                                                      |
+| Build, tag and push the image       | `docker/build-push-action@v7`   | Собирает образ из Dockerfile, присваивает теги и публикует его в GHCR одним шагом; кэш слоёв хранится в GitHub Actions cache |
 | Show the published image            | `$GITHUB_STEP_SUMMARY`          | Выводит в сводке запуска опубликованные теги и дайджест образа                                                               |
 
 ## 6. Скачивание и запуск опубликованного образа
