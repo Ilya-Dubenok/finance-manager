@@ -1,0 +1,140 @@
+---
+# Deploys the published Docker image of finance-manager to a Debian/Ubuntu server.
+#
+# Idempotent: a repeated run with the same parameters changes nothing. The container is
+# recreated only when the image or its configuration changes, and restarted when the users
+# file changes. The application may be unavailable while it is being updated.
+#
+# Every value comes from the environment of the workflow (GitHub Secrets), nothing secret is
+# stored in this repository:
+#   APP_IMAGE          image with an immutable tag, e.g. ghcr.io/<owner>/finance-manager:sha-1a2b3c4
+#   APP_USERS          content of users.properties: one `login=password` per line
+#   REGISTRY_USERNAME  registry user that may pull the image (empty for a public image)
+#   REGISTRY_PASSWORD  token of that user with the read:packages scope
+- name: Deploy finance-manager
+  hosts: app_servers
+  become: true
+  vars:
+    app_name: finance-manager
+    app_dir: /opt/finance-manager
+    app_port: 8080
+    data_volume: finance-manager-data
+    users_file: "{{ app_dir }}/users.properties"
+    registry_host: ghcr.io
+    app_image: "{{ lookup('ansible.builtin.env', 'APP_IMAGE') }}"
+    app_users: "{{ lookup('ansible.builtin.env', 'APP_USERS') }}"
+    registry_username: "{{ lookup('ansible.builtin.env', 'REGISTRY_USERNAME') }}"
+    registry_password: "{{ lookup('ansible.builtin.env', 'REGISTRY_PASSWORD') }}"
+
+  tasks:
+    # ---- Checks before anything is changed ----------------------------------------------
+    - name: Check the input
+      ansible.builtin.assert:
+        that:
+          - app_image | length > 0
+          - ansible_facts['os_family'] == 'Debian'
+          # Without the users file the application creates demo users with public passwords.
+          - app_users | trim | length > 0
+          # Every line is a comment, blank, or `login=password` as the application expects.
+          - >-
+            app_users.splitlines() | map('trim') | reject('match', '^(#.*)?$')
+            | reject('match', '^[A-Za-z0-9_-]{3,32}=.+$') | list | length == 0
+        fail_msg: >-
+          APP_IMAGE and APP_USERS must be set, APP_USERS must contain lines like login=password,
+          and the server must run Debian or Ubuntu
+        quiet: true
+
+    # ---- Docker on the server ---------------------------------------------------------------
+    - name: Install Docker and the Python Docker SDK
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - python3-docker
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Enable and start Docker
+      ansible.builtin.service:
+        name: docker
+        enabled: true
+        state: started
+
+    # ---- Application files ------------------------------------------------------------------
+    # The directory is closed to other users of the server; the file is readable inside it
+    # because the container runs as an unprivileged user with an unknown uid.
+    - name: Create the application directory
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Write the users file
+      ansible.builtin.copy:
+        content: "{{ app_users | trim }}\n"
+        dest: "{{ users_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: users_file_result
+      no_log: true
+
+    # ---- Registry and container ----------------------------------------------------------------
+    - name: Log in to the registry
+      community.docker.docker_login:
+        registry_url: "{{ registry_host }}"
+        username: "{{ registry_username }}"
+        password: "{{ registry_password }}"
+        state: present
+      when: registry_password | length > 0
+      no_log: true
+
+    - name: Create the data volume
+      community.docker.docker_volume:
+        name: "{{ data_volume }}"
+        state: present
+
+    # The tag is unique for every commit, so an image that is already on the server is
+    # never pulled again. The container is recreated when the image or the settings change.
+    - name: Run the application container
+      community.docker.docker_container:
+        name: "{{ app_name }}"
+        image: "{{ app_image }}"
+        pull: missing
+        state: started
+        restart_policy: unless-stopped
+        # The application saves the wallets when it receives SIGTERM.
+        stop_timeout: 30
+        published_ports:
+          - "{{ app_port }}:8080"
+        volumes:
+          - "{{ data_volume }}:/app/data"
+          - "{{ users_file }}:/app/data/users.properties:ro"
+        healthcheck:
+          test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080'"]
+          interval: 30s
+          timeout: 5s
+          retries: 3
+          start_period: 40s
+        # The users file is read once at start, so a changed file needs a restart.
+        restart: "{{ users_file_result is changed }}"
+
+    - name: Remove images that are no longer used
+      community.docker.docker_prune:
+        images: true
+        images_filters:
+          dangling: false
+
+    # ---- Check that the application answers --------------------------------------------------
+    # Without credentials the API must answer 401: the application is up and protected.
+    - name: Wait for the application
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_port }}/api/me"
+        status_code: 401
+      register: smoke_check
+      until: smoke_check is succeeded
+      retries: 20
+      delay: 3
+      changed_when: false

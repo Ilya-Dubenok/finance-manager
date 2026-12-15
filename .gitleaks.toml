@@ -1,0 +1,16 @@
+title = "finance-manager gitleaks config"
+
+# Start from the full default rule set; only the exception below is added.
+[extend]
+useDefault = true
+
+# The README shows the three demo users of this learning project in curl examples
+# (`curl -u alice:alice-demo-1 ...`). They are public sample credentials that the application
+# creates on its first start (src/main/resources/default-users.properties), not real secrets.
+# The exception is narrow: one rule, the documentation files, and only these exact demo values.
+[[allowlists]]
+description = "Demo users from the documentation"
+condition = "AND"
+targetRules = ["curl-auth-user"]
+paths = ['''(^|/)README\.md$''', '''(^|/)docs/''']
+regexes = ['''(alice|bob|carol)-demo-[0-9]''']

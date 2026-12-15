@@ -2,26 +2,131 @@ name: CI/CD
 
 on:
   push:
+    branches: [main, dev]
   pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # Tools that run as containers are pinned by digest: the tag alone can be moved.
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+  ANSIBLE_CORE_VERSION: 2.22.1
+  ANSIBLE_LINT_VERSION: 26.11.1
 
 jobs:
-  build:
-    name: Build and test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  # ---------------------------------------------------------------------------
+  # Security: secrets
+  # ---------------------------------------------------------------------------
+  secrets-scan:
+    name: Secrets scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out the code with the full history
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # The whole history is scanned: a secret removed by a later commit is still leaked.
+      # Matches are redacted in the log and in the report.
+      - name: Scan the repository history for secrets
+        run: |
+          mkdir -p gitleaks-report
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e GIT_CONFIG_COUNT=1 \
+            -e GIT_CONFIG_KEY_0=safe.directory \
+            -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$PWD:/repo" \
+            "$GITLEAKS_IMAGE" git /repo \
+              --config /repo/.gitleaks.toml \
+              --redact \
+              --exit-code 1 \
+              --report-format sarif \
+              --report-path /repo/gitleaks-report/gitleaks.sarif
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-report
+          path: gitleaks-report
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Security: SAST
+  # ---------------------------------------------------------------------------
+  sast:
+    name: SAST (CodeQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: java-kotlin
+          build-mode: manual
+          queries: security-extended
+
+      # CodeQL watches this build and analyses the compiled production code.
+      - name: Compile the application
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon classes
+
+      # Findings go to the Security tab (Code scanning); the SARIF file is kept as an artifact.
+      - name: Analyze
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:java-kotlin
+          output: codeql-results
+          upload-database: false
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: codeql-report
+          path: codeql-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Tests: Checkstyle, unit tests, coverage gate, application jar
+  # ---------------------------------------------------------------------------
+  test:
+    name: Build and unit tests
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
       version: ${{ steps.project.outputs.version }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
 
     steps:
       - name: Check out the code
@@ -39,9 +144,10 @@ jobs:
           cache-read-only: false
 
       - name: Make the Gradle wrapper executable
-        if: runner.os != 'Windows'
         run: chmod +x gradlew
 
+      # Checkstyle, unit tests (including the Spring context and file-storage tests),
+      # JaCoCo with the 80% line coverage gate, and the executable jar.
       - name: Build, check style, test
         run: ./gradlew build
 
@@ -52,19 +158,18 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Upload the application jar
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: finance-manager-${{ steps.project.outputs.version }}
-          path: |
-            build/libs/finance-manager-${{ steps.project.outputs.version }}.jar
+          path: build/libs/finance-manager-${{ steps.project.outputs.version }}.jar
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload reports
+      - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: reports-${{ matrix.os }}
+          name: reports-test
           path: |
             build/reports/tests
             build/reports/checkstyle
@@ -73,19 +178,164 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  docker:
-    name: Build and publish Docker image
-    needs: build
-    if: github.event_name == 'push'
+  # ---------------------------------------------------------------------------
+  # Security: SCA
+  # ---------------------------------------------------------------------------
+  sca:
+    name: SCA (Trivy, dependencies)
+    needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
+    timeout-minutes: 15
 
     steps:
       - name: Check out the code
         uses: actions/checkout@v5
+
+      - name: Download the application jar
+        uses: actions/download-artifact@v8
+        with:
+          name: finance-manager-${{ needs.test.outputs.version }}
+          path: scan
+
+      # Trivy needs two large databases (vulnerabilities and Java packages, over 2 GB unpacked).
+      # They are cached per day: Trivy itself refreshes a database that is too old, so a hit on
+      # an older entry (restore-keys) is still correct, just updated and saved under today's key.
+      # Only runs on the default branch save the cache, so that branches do not push out the
+      # other caches of the repository (the limit is 10 GB).
+      - name: Get the cache key date
+        id: today
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Trivy databases
+        id: trivy-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: trivy-cache
+          key: trivy-db-${{ steps.today.outputs.day }}
+          restore-keys: trivy-db-
+
+      # The executable jar contains every direct and transitive library (BOOT-INF/lib).
+      # `rootfs` mode is used on purpose: `fs` mode does not look inside jar files.
+      # Trivy reads their coordinates and checks them against the vulnerability databases.
+      # Only HIGH and CRITICAL vulnerabilities that already have a fix fail the job.
+      # A justified exception goes to .trivyignore (see the comments there).
+      - name: Scan the dependencies in the jar
+        run: |
+          mkdir -p sca-report trivy-cache
+          ignore_args=()
+          if [ -f .trivyignore ]; then
+            ignore_args=(--ignorefile /repo/.trivyignore)
+          fi
+          trivy() {
+            docker run --rm \
+              --user "$(id -u):$(id -g)" \
+              -v "$PWD/scan:/scan:ro" \
+              -v "$PWD:/repo:ro" \
+              -v "$PWD/sca-report:/report" \
+              -v "$PWD/trivy-cache:/cache" \
+              -e TRIVY_CACHE_DIR=/cache \
+              "$TRIVY_IMAGE" rootfs /scan \
+                --scanners vuln \
+                --severity HIGH,CRITICAL \
+                --ignore-unfixed \
+                --no-progress \
+                "${ignore_args[@]}" "$@"
+          }
+          # Full inventory (with all packages) for the report, then the gate with a readable table.
+          trivy --list-all-pkgs --format json --output /report/trivy-jar.json
+          trivy --exit-code 1
+
+      # Saved even when the scan found vulnerabilities: the databases are valid either way.
+      - name: Save the Trivy databases
+        if: >-
+          !cancelled()
+          && steps.trivy-cache.outputs.cache-hit != 'true'
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/cache/save@v6
+        with:
+          path: trivy-cache
+          key: trivy-db-${{ steps.today.outputs.day }}
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sca-report
+          path: sca-report
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Deployment code check
+  # ---------------------------------------------------------------------------
+  ansible-lint:
+    name: Lint the Ansible playbook
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install Ansible and ansible-lint
+        run: |
+          pip install "ansible-core==${ANSIBLE_CORE_VERSION}" "ansible-lint==${ANSIBLE_LINT_VERSION}"
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      - name: Syntax check and lint
+        working-directory: ansible
+        run: |
+          ansible-playbook -i inventory/production.yml deploy.yml --syntax-check
+          ansible-lint deploy.yml
+
+  # ---------------------------------------------------------------------------
+  # Docker image: build -> E2E on that image -> publish the same image
+  # ---------------------------------------------------------------------------
+  image:
+    name: Docker image (build, E2E, publish)
+    needs: [secrets-scan, sast, test, sca]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      published: ${{ steps.mode.outputs.publish }}
+      image: ${{ steps.names.outputs.sha_image }}
+      digest: ${{ steps.digest.outputs.digest }}
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      # Publishing is allowed only for runs on the default branch (not for pull requests).
+      - name: Decide whether to publish
+        id: mode
+        env:
+          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] && [ "${GITHUB_REF}" = "${DEFAULT_REF}" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The sha tag is computed once and used for the tag, for E2E and for the deployment.
+      - name: Compute image names
+        id: names
+        run: |
+          image=$(echo "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          short_sha="sha-${GITHUB_SHA::7}"
+          {
+            echo "image=${image}"
+            echo "short_sha=${short_sha}"
+            echo "sha_image=${image}:${short_sha}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -94,42 +344,165 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ${{ steps.names.outputs.image }}
           tags: |
-            type=raw,value=${{ needs.build.outputs.version }},enable={{is_default_branch}}
+            type=raw,value=${{ needs.test.outputs.version }},enable={{is_default_branch}}
             type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,prefix=sha-
+            type=raw,value=${{ steps.names.outputs.short_sha }}
+
+      # Multistage build from the Dockerfile. The image is only loaded into the local
+      # Docker daemon here: it is tested first and published afterwards.
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: E2E test of the built image
+        env:
+          E2E_IMAGE: ${{ steps.names.outputs.sha_image }}
+          E2E_REPORT_DIR: e2e-report
+        run: bash e2e/e2e.sh
+
+      - name: Upload the E2E report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-report
+          path: e2e-report
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Log in to GitHub Container Registry
+        if: steps.mode.outputs.publish == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # One step builds the image from the Dockerfile, applies all tags and pushes it.
-      # The layer cache is kept in the GitHub Actions cache between runs.
-      - name: Build, tag and push the image
-        id: push
-        uses: docker/build-push-action@v7
+      # The image that passed E2E is pushed as it is, with all its tags (no rebuild).
+      - name: Publish the tested image
+        if: steps.mode.outputs.publish == 'true'
         env:
-          DOCKER_BUILD_RECORD_UPLOAD: false
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          IMAGE: ${{ steps.names.outputs.image }}
+        run: docker push --all-tags "$IMAGE"
 
-      - name: Show the published image
+      - name: Read the published digest
+        id: digest
+        if: steps.mode.outputs.publish == 'true'
+        env:
+          SHA_IMAGE: ${{ steps.names.outputs.sha_image }}
+        run: |
+          repo_digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$SHA_IMAGE")
+          echo "digest=${repo_digest#*@}" >> "$GITHUB_OUTPUT"
+
+      - name: Show the result
+        env:
+          PUBLISHED: ${{ steps.mode.outputs.publish }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
         run: |
           {
-            echo "### Published image"
+            if [ "$PUBLISHED" = "true" ]; then
+              echo "### Published image"
+              echo
+              echo '```'
+              echo "$TAGS"
+              echo '```'
+              echo
+              echo "Digest: \`${DIGEST}\`"
+            else
+              echo "### Image built and tested (not published)"
+              echo
+              echo "Publishing happens only for runs on the default branch."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # Deploy: the published image goes to the remote server with Ansible
+  # ---------------------------------------------------------------------------
+  deploy:
+    name: Deploy to the server (Ansible)
+    needs: [image, ansible-lint]
+    # Only for runs on the main branch (never for pull requests or dev), and only after the
+    # image was published. Switched on with the repository variable DEPLOY_ENABLED=true
+    # once the server exists.
+    if: >-
+      github.event_name != 'pull_request'
+      && github.ref == 'refs/heads/main'
+      && needs.image.outputs.published == 'true'
+      && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install Ansible
+        run: |
+          pip install "ansible-core==${ANSIBLE_CORE_VERSION}"
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      # The key and the verified server host key come from secrets; files live only on
+      # the runner, readable by the runner user, and are removed at the end.
+      - name: Prepare SSH access
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          ssh_dir="${RUNNER_TEMP}/ssh"
+          install -d -m 700 "$ssh_dir"
+          umask 077
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "${ssh_dir}/id_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "${ssh_dir}/known_hosts"
+          {
+            echo "ANSIBLE_PRIVATE_KEY_FILE=${ssh_dir}/id_key"
+            echo "ANSIBLE_SSH_ARGS=-o UserKnownHostsFile=${ssh_dir}/known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ServerAliveInterval=30"
+          } >> "$GITHUB_ENV"
+
+      - name: Deploy the image
+        working-directory: ansible
+        env:
+          APP_IMAGE: ${{ needs.image.outputs.image }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          APP_USERS: ${{ secrets.APP_USERS }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: ansible-playbook -i inventory/production.yml deploy.yml
+
+      - name: Remove SSH files
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ssh"
+
+      - name: Show the deployed image
+        env:
+          APP_IMAGE: ${{ needs.image.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          {
+            echo "### Deployed"
             echo
-            echo '```'
-            echo "${{ steps.meta.outputs.tags }}"
-            echo '```'
+            echo "Image: \`${APP_IMAGE}\`"
             echo
-            echo "Digest: \`${{ steps.push.outputs.digest }}\`"
+            echo "Digest: \`${DIGEST}\`"
           } >> "$GITHUB_STEP_SUMMARY"

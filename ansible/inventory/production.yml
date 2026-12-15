@@ -1,0 +1,11 @@
+---
+# The address, the user and the port of the server are secrets: they are not stored here.
+# The workflow passes them to Ansible through environment variables at run time.
+all:
+  children:
+    app_servers:
+      hosts:
+        production:
+          ansible_host: "{{ lookup('ansible.builtin.env', 'DEPLOY_HOST') }}"
+          ansible_user: "{{ lookup('ansible.builtin.env', 'DEPLOY_USER') }}"
+          ansible_port: "{{ lookup('ansible.builtin.env', 'DEPLOY_PORT') | default('22', true) | int }}"
