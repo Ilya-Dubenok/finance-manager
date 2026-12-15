@@ -432,8 +432,14 @@ jobs:
   deploy:
     name: Deploy to the server (Ansible)
     needs: [image, ansible-lint]
-    # Switched on with the repository variable DEPLOY_ENABLED=true once the server exists.
-    if: needs.image.outputs.published == 'true' && vars.DEPLOY_ENABLED == 'true'
+    # Only for runs on the main branch (never for pull requests or dev), and only after the
+    # image was published. Switched on with the repository variable DEPLOY_ENABLED=true
+    # once the server exists.
+    if: >-
+      github.event_name != 'pull_request'
+      && github.ref == 'refs/heads/main'
+      && needs.image.outputs.published == 'true'
+      && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production

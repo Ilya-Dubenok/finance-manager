@@ -280,7 +280,9 @@ playbook'ом `ansible/deploy.yml`. Образ берётся по неизме�
 
 1. Создать сервер (Ubuntu или Debian), пользователя с беспарольным `sudo` и SSH-ключ; открыть порт
    8080 только для нужных адресов.
-2. Записать секреты из таблицы, создать Environment `production`.
+2. Записать секреты из таблицы, создать Environment `production` и в его настройках
+   (Deployment branches and tags) разрешить деплой только из ветки `main`: это вторая защита
+   поверх условия в workflow.
 3. Создать переменную `DEPLOY_ENABLED=true`.
 4. Выполнить push в `main`: job `deploy` развернёт образ. Проверка:
    `curl -u <логин> http://<адрес>:8080/api/me`.
